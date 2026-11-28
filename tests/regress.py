@@ -10,6 +10,7 @@ Chromium 上で lp_converter.html を実際に動かし、設定の組み合わ�
     「減色のみ」を完成形にする設定では、差が厳密に 0
   - まとめ式（同じ色番号をまとめて塗る）で、従来式と完成の絵が同じで、色番号の切り替えが減っている
   - GIF アニメの最後のコマが完成の絵と同じで、長さが「描画時間 + 2 秒」（Pillow があるときだけ）
+  - 通常（下地色先塗り）で、通常と完成の絵・描画時間が同じで、同じタイルの塗りがまとまっている
   - デジタルパレットの描画モードで、通常モードと最終の画面が同じ。描いている間は選んだ 2 つの見せ色しか見せず、
     最後に全部黒で待ってから既定のパレットに戻る
 
@@ -67,6 +68,10 @@ CASES = [
     ('パレット 圧縮なし',   'illust',      '640x200x2', 'db8',      ALL, "$('drawMode').value='palette'; $('pack').checked=false", 0, 0.04),
     ('パレット 白と赤',     'illust',      '640x200x2', 'digital8', ALL, "$('drawMode').value='palette'; palColors=['#ffffff','#ff0000']; refreshPalPick()", 0, 0.03),
     ('パレット DB8 緑と青', 'illust',      '640x200x2', 'db8',      ALL, "$('drawMode').value='palette'; palColors=['#00ff00','#0000ff']; refreshPalPick()", 0, 0.04),
+    # 通常（下地色先塗り）。完成の絵と描画時間は通常と同じで、同じタイルの塗りがまとまっていること
+    ('下地色先塗り',        'illust',      '640x200x2', 'digital8', ALL, "$('drawMode').value='under'", 0, 0.03),
+    ('下地色先塗り ベタ全部→', 'illust',   '640x200x2', 'digital8', ALL, "$('drawMode').value='under'; $('order').value='staged'", 0, 0.03),
+    ('下地色先塗り 写真 DB8', 'photo.png', '640x200x2', 'db8',      ALL, "$('drawMode').value='under'; $('pack').checked=false", 0, 0.06),
     ('パレット 線画',       'illust',      '640x200x2', 'digital8', [7], "$('drawMode').value='palette'", 0, 1),
     # まとめ式（同じ色番号をまとめて塗る）。色番号の切り替えが 20 回以下になること
     ('まとめ式',            'illust',      '640x200x2', 'digital8', ALL, "$('paintGroup').value='color'; $('drawMode').value='palette'", 0, 0.03),
@@ -135,6 +140,25 @@ GROUP_JS = """(() => {
   const b = new LP3.Engine(r.picture, 'normal').runAll();
   let same = a.length === b.length; for (let i = 0; same && i < a.length; i++) if (a[i] !== b[i]) same = false;
   return { same, switches: r.stats.switches };
+})()"""
+
+# 下地色先塗りの確認:
+#   same     … 通常と最終の画面が同じか
+#   sameTime … 描画時間が通常と同じか
+#   splits   … 同じタイル（2 色と下地の色）の塗りが、別のタイルを挟んで分かれている数（0 のはず）
+#   count    … 塗りの回数が通常と同じか
+UNDER_JS = """(() => {
+  const pic = result.picture;
+  const a = new LP3.Engine(pic, 'normal').runAll(), b = new LP3.Engine(pic, 'under').runAll();
+  let same = a.length === b.length; for (let i = 0; same && i < a.length; i++) if (a[i] !== b[i]) same = false;
+  const e = new LP3.Engine(pic, 'under');
+  const steps = [...e.underSteps()].filter(s => s.k === 'F' || s.k === 'T');
+  const countN = [...e.steps()].filter(s => s.k === 'F' || s.k === 'T').length;
+  const keys = steps.filter(s => s.k === 'T').map(s => Math.min(s.a, s.b) + ',' + Math.max(s.a, s.b) + ',' + s.base);
+  const closed = new Set(); let splits = 0;
+  for (let i = 1; i < keys.length; i++) if (keys[i] !== keys[i - 1]) { closed.add(keys[i - 1]); if (closed.has(keys[i])) splits++; }
+  const sameTime = Math.abs(LP3.Engine.duration(pic, 'normal') - LP3.Engine.duration(pic, 'under')) < 1e-9;
+  return { mode: pic.drawMode || '', same, sameTime, splits, count: steps.length, countN };
 })()"""
 
 # GIF アニメの確認（Pillow があるときだけ）:
@@ -232,6 +256,10 @@ async def main():
                 pm = await page.evaluate(PALETTE_JS)
                 if pm['mode'] != 'palette' or pm['d'] or pm['bad'] or not pm['fin'] or not pm['blank'] or not pm['cols']:
                     failures.append(f"{name}: パレットモードの確認に失敗 {pm}")
+            elif "'under'" in extra:
+                um = await page.evaluate(UNDER_JS)
+                if um['mode'] != 'under' or not um['same'] or not um['sameTime'] or um['splits'] or um['count'] != um['countN']:
+                    failures.append(f"{name}: 下地色先塗りの確認に失敗 {um}")
             elif await page.evaluate("result.picture.drawMode !== undefined"):
                 failures.append(f"{name}: 通常モードなのに drawMode が入っている")
 

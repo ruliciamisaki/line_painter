@@ -969,7 +969,7 @@
 	//   width, height, aspect, fit, paletteKey, colors, clearColor(-1 自動), bgColor(-1 自動),
 	//   deDither, smoothIters, sigmaR, penalty, minArea, edgeSmooth,
 	//   useLines, lineMethod, lineRadius, lineThreshold, lineDark, lineMinLen, lineTexture, lineGap, lineColor(-1 自動),
-	//   strokeEps, toneLevels, paintOrder('each'|'staged'), paintGroup('size'|'color'), bgLast, pack, drawMode('normal'|'palette'), palColors（palette の見せ色 [描いている色, それ以外の色]）,
+	//   strokeEps, toneLevels, paintOrder('each'|'staged'), paintGroup('size'|'color'), bgLast, pack, drawMode('normal'|'under'|'palette'), palColors（palette の見せ色 [描いている色, それ以外の色]）,
 	//   goalIdeal（「減色のみ」の絵を完成形にする）,
 	//   adjust: { r, g, b, sat, bright, contrast }（原画の色補正。-100〜100）,
 	//   budgetKB(0 で上限なし), coarse(0〜1)
@@ -1473,6 +1473,7 @@
 			paletteName: opt.paletteKey, palette: prep.pal.colors.slice(),
 			colors: prep.sel.slice(), clear, ops,
 		};
+		if (opt.drawMode === 'under') pic.drawMode = 'under';
 		if (opt.drawMode === 'palette') {
 			pic.drawMode = 'palette';
 			pic.palColors = (opt.palColors || LP3.PAL_DEFAULT).map(c => '#' + LP3.hexToInt(c).toString(16).padStart(6, '0'));

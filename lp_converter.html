@@ -177,6 +177,7 @@
 		<label class="row two">見せ方
 			<select id="drawMode">
 				<option value="normal">通常</option>
+				<option value="under">通常（下地色先塗り）</option>
 				<option value="palette">デジタルパレット</option>
 			</select>
 		</label>
@@ -185,6 +186,7 @@
 			<div class="palpick">それ以外の色<div class="swatches" id="palHide"></div></div>
 			<p class="hint" id="palWarn" style="color:#b33;display:none">2 色が同じなので、描いている間は何も見えません。</p>
 		</div>
+		<p class="hint">下地色先塗りは、同じタイルの領域が何か所もあるとき、下地のベタを全部塗ってから、タイルを全部塗ります。</p>
 		<p class="hint">デジタルパレットは、PC-8801 のパレット切り替えの再現です。描いている色番号だけを「描いている色」、ほかを「それ以外の色」で見せ、最後に本来の色へ戻します。できあがる絵は同じです。</p>
 	</fieldset>
 

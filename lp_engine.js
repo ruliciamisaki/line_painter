@@ -23,8 +23,13 @@
 //   線   … 1コマ(1/60秒)に 10 手、1 手が線分 1 本 → 毎秒 600 本（長い線分も 1 手で一息に出る）
 //   塗り … 走査線 3 本ごとにタイマー(約4ms)で一息 → 毎秒およそ 750 本。種点から上下へ広がる
 
-// 描画モード（画面に描く中身＝色番号は、どちらのモードでもまったく同じ。変わるのは見せ方だけ）
+// 描画モード（できあがる絵＝色番号は、どのモードでもまったく同じ。変わるのは見せ方だけ）
 //   normal  … 色番号をそのままパレットの色で見せる
+//   under   … 通常（下地色先塗り）。見せ方は normal と同じで、塗る順番だけを入れ替える。
+//             同じタイル（2 色の組と下地の色が同じ）の領域が何か所もあるとき、
+//             下地のベタを全部塗ってから、タイルを全部塗る（A のベタ → A のタイル → B のベタ → … ではなく、
+//             A・B・C のベタ → A・B・C のタイル）。組は、その組のどれかが最初に出てくる所で塗る。
+//             タイルのないベタは、元の位置のまま。領域どうしは線で仕切られているので、絵は変わらない。
 //   palette … PC-8801 のデジタルパレットの使い方を再現する。
 //             8 つの色番号それぞれに、表示する色を自由に割り当てられることを使い、
 //             ・描いている間は、いま描いている色番号だけを青 (0,0,1)、ほかは全部黒 (0,0,0) にする
@@ -192,7 +197,7 @@
 		// palColors: palette モードの見せ色 [描いている色, それ以外の色]。省略すると絵データの palColors（なければ青と黒）
 		constructor(pic, mode, palColors) {
 			this.pic = pic;
-			this.mode = mode || (pic.drawMode === 'palette' ? 'palette' : 'normal');
+			this.mode = mode || (pic.drawMode === 'palette' || pic.drawMode === 'under' ? pic.drawMode : 'normal');
 			const pc = palColors || pic.palColors || LP3.PAL_DEFAULT;
 			this.palDraw = LP3.hexToInt(pc[0] ?? LP3.PAL_BLUE);
 			this.palHide = LP3.hexToInt(pc[1] ?? LP3.PAL_BLACK);
@@ -280,21 +285,95 @@
 			return a === (this.pic.clear | 0) ? b : a;
 		}
 
+		// 絵データの命令を、塗り 1 回ずつの手順に開く:
+		//   { k: 'S', n } 工程の印 / { k: 'L', op } 線の命令そのまま /
+		//   { k: 'F', c, x, y, pat, rej, st } ベタ / { k: 'T', a, b, base, x, y, pat, rej, st } タイル
+		//   st … その塗りの工程（'P' 命令の塗りは undefined = 直前の工程の印のまま）
+		//   base … タイルの下地（直前に同じ種点で塗ったベタの色。なければ -1）
+		*steps() {
+			let lastFlat = null; // 直前がベタ塗りなら { c, x, y }
+			for (const op of this.pic.ops) {
+				const k = op[0];
+				if (k === 'S') {
+					yield { k: 'S', n: op[1] | 0 };
+				} else if (k === 'L' || k === 'D') {
+					lastFlat = null;
+					yield { k: 'L', op };
+				} else if (k === 'P') {
+					const pat = op[1], rej = op[2], s = op[3];
+					const flat = pat.length === 1 && pat[0].length === 1;
+					for (let i = 0; i + 1 < s.length; i += 2) {
+						const x = s[i], y = s[i + 1];
+						if (flat) {
+							lastFlat = { c: pat[0][0], x, y };
+							yield { k: 'F', c: pat[0][0], x, y, pat, rej };
+						} else {
+							const base = lastFlat && lastFlat.x === x && lastFlat.y === y ? lastFlat.c : -1;
+							lastFlat = null;
+							yield { k: 'T', a: pat[0][0], b: pat[0][pat[0].length - 1], base, x, y, pat, rej };
+						}
+					}
+				} else if (k === 'R') {
+					lastFlat = null;
+					for (const r of LP3.unpackPaints(op[1])) {
+						if (r.flat >= 0) yield { k: 'F', c: r.flat, x: r.x, y: r.y, pat: [[r.flat]], rej: r.rej, st: 2 };
+						if (r.a >= 0) yield { k: 'T', a: r.a, b: r.b, base: r.flat, x: r.x, y: r.y, pat: [[r.a, r.b], [r.b, r.a]], rej: r.rej, st: 3 };
+					}
+				}
+			}
+		}
+
+		// under モード: 続いている塗りの並びの中で、同じタイルの下地のベタとタイルをまとめる
+		*underSteps() {
+			let block = [];
+			const flush = function* () {
+				if (!block.length) return;
+				// 塗りの並びの中で、ベタとタイルを種点で結ぶ（「ベタを全部→タイルを全部」の順番でも結べるように）
+				const flatAt = new Map();
+				for (const s of block) if (s.k === 'F') flatAt.set(s.x + ',' + s.y, s);
+				const groups = new Map(), groupOf = new Map();
+				for (const s of block) {
+					if (s.k !== 'T') continue;
+					const f = flatAt.get(s.x + ',' + s.y);
+					const base = s.base >= 0 ? s.base : f ? f.c : -1;
+					const key = Math.min(s.a, s.b) + ',' + Math.max(s.a, s.b) + ',' + base;
+					if (!groups.has(key)) groups.set(key, { base, flats: [], tiles: [] });
+					const g = groups.get(key);
+					g.tiles.push(s); groupOf.set(s, g);
+					if (f && f.c === base && !groupOf.has(f)) { g.flats.push(f); groupOf.set(f, g); }
+				}
+				const done = new Set();
+				for (const s of block) {
+					const g = groupOf.get(s);
+					if (!g) { yield s; continue; }
+					if (done.has(g)) continue;
+					done.add(g);
+					for (const f of g.flats) yield Object.assign({}, f, { st: 2 });
+					for (const t of g.tiles) yield Object.assign({}, t, { st: 3, base: g.base });
+				}
+				block = [];
+			};
+			for (const s of this.steps()) {
+				if (s.k === 'F' || s.k === 'T') { block.push(s); continue; }
+				if (s.k === 'S' && (s.n === 2 || s.n === 3)) continue; // 塗りの中の工程の印は、塗り 1 回ごとに付け直す
+				yield* flush();
+				yield s;
+			}
+			yield* flush();
+		}
+
 		// 線分 1 本ごとに 'L'、塗りの走査線 1 本ごとに 'P'、待ち 1 コマごとに 'W' を返す
 		*run() {
 			this.buf.fill(this.pic.clear | 0);
 			this.stage = 0;
 			this.active = -1;
-			let lastFlat = null; // 直前がベタ塗りなら { c, x, y }
-			for (const op of this.pic.ops) {
-				const k = op[0];
-				if (k === 'S') {
-					this.stage = op[1] | 0;
-				} else if (k === 'L' || k === 'D') {
-					const c = op[1];
-					lastFlat = null;
+			for (const st of this.mode === 'under' ? this.underSteps() : this.steps()) {
+				if (st.k === 'S') {
+					this.stage = st.n;
+				} else if (st.k === 'L') {
+					const op = st.op, c = op[1];
 					yield* this.activate(c);
-					const polys = k === 'D' ? LP3.unpackPolys(op[2]) : op.slice(2);
+					const polys = op[0] === 'D' ? LP3.unpackPolys(op[2]) : op.slice(2);
 					for (const v of polys) {
 						if (v.length === 2) { this.pset(v[0], v[1], c); yield 'L'; continue; }
 						for (let i = 0; i + 3 < v.length; i += 2) {
@@ -302,26 +381,10 @@
 							yield 'L';
 						}
 					}
-				} else if (k === 'P') {
-					const pat = op[1], rej = op[2], s = op[3];
-					const flat = pat.length === 1 && pat[0].length === 1;
-					for (let i = 0; i + 1 < s.length; i += 2) {
-						if (flat) {
-							yield* this.activate(pat[0][0]);
-							lastFlat = { c: pat[0][0], x: s[i], y: s[i + 1] };
-						} else {
-							const base = lastFlat && lastFlat.x === s[i] && lastFlat.y === s[i + 1] ? lastFlat.c : -1;
-							yield* this.activate(this.tileActive(pat[0][0], pat[0][pat[0].length - 1], base));
-							lastFlat = null;
-						}
-						yield* this.paint(s[i], s[i + 1], pat, rej);
-					}
-				} else if (k === 'R') {
-					lastFlat = null;
-					for (const r of LP3.unpackPaints(op[1])) {
-						if (r.flat >= 0) { this.stage = 2; yield* this.activate(r.flat); yield* this.paint(r.x, r.y, [[r.flat]], r.rej); }
-						if (r.a >= 0) { this.stage = 3; yield* this.activate(this.tileActive(r.a, r.b, r.flat)); yield* this.paint(r.x, r.y, [[r.a, r.b], [r.b, r.a]], r.rej); }
-					}
+				} else {
+					if (st.st) this.stage = st.st;
+					yield* this.activate(st.k === 'F' ? st.c : this.tileActive(st.a, st.b, st.base));
+					yield* this.paint(st.x, st.y, st.pat, st.rej);
 				}
 			}
 			if (this.mode === 'palette') {
