@@ -9,19 +9,23 @@
 		--bg: #15161b; --panel: #1e2027; --line: #30333d; --text: #e4e6ec; --dim: #8b90a0;
 		--accent: #7fb4ff; --warn: #ffb070; --ok: #8fd694;
 	}
+	:root { color-scheme: dark; }
 	* { box-sizing: border-box; }
-	body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", sans-serif; }
+	/* 左の設定と右の結果は、それぞれ別にスクロールする（画面全体はスクロールしない） */
+	body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 "BIZ UDPGothic", "Yu Gothic UI", "Hiragino Sans", sans-serif; }
 	header { padding: 12px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
 	header h1 { margin: 0; font-size: 16px; letter-spacing: .05em; }
 	header span { color: var(--dim); }
-	main { display: grid; grid-template-columns: 310px 1fr; min-height: calc(100vh - 49px); }
+	main { display: grid; grid-template-columns: 340px 1fr; flex: 1; min-height: 0; }
 	aside { background: var(--panel); border-right: 1px solid var(--line); padding: 12px 14px; overflow-y: auto; }
 	fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 12px; padding: 8px 10px 10px; min-width: 0; }
 	legend { color: var(--accent); padding: 0 4px; font-weight: bold; }
-	label.row { display: grid; grid-template-columns: 104px 1fr 38px; align-items: center; gap: 6px; margin: 5px 0; }
+	label.row { display: grid; grid-template-columns: 96px 1fr 72px; align-items: center; gap: 6px; margin: 5px 0; }
 	label.row.two { grid-template-columns: 104px 1fr; }
 	label.check { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
-	label.row output { color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+	/* スライダーの横の数値欄。▲▼（矢印キー、Shift で 10 倍）で増減、直接入力もできる */
+	input.num { text-align: right; font-variant-numeric: tabular-nums; padding: 2px 2px 2px 4px; }
+	input.num:disabled, input[type=range]:disabled { opacity: .45; }
 	select, input[type=number] { background: #111217; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; font: inherit; width: 100%; min-width: 0; }
 	input[type=range] { width: 100%; accent-color: var(--accent); min-width: 0; }
 	.inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -57,7 +61,12 @@
 	.palpick { font-size: 13px; margin: 4px 0 0; }
 	.palpick .swatches { margin: 2px 0 4px; }
 	.sw { display: inline-block; width: 12px; height: 10px; border: 1px solid #0006; vertical-align: -1px; }
-	@media (max-width: 780px) { main { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--line); } }
+	@media (max-width: 780px) {
+		body { display: block; height: auto; overflow: visible; }
+		main { grid-template-columns: 1fr; }
+		aside { border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
+		section.view { overflow: visible; }
+	}
 </style>
 </head>
 <body>
@@ -256,11 +265,53 @@ let srcImg = null, result = null, engine = null, playing = true, view = 'play', 
 const cv = $('cv');
 let selColors = [0, 1, 2, 3, 4, 5, 6, 7];
 
+// スライダーの横に数値欄を付ける。スライダーと数値欄は、どちらを動かしても揃う。
+// 数値欄は ▲▼ と矢印キー（Shift で 10 刻み）で増減でき、直接入力もできる（Enter か欄を離れたときに範囲と刻みに丸める）
+const decimalsOf = step => (String(step).split('.')[1] || '').length;
+const fmtNum = r => (+r.value).toFixed(decimalsOf(r.step));
 document.querySelectorAll('label.row input[type=range]').forEach(r => {
-	const o = r.parentElement.querySelector('output');
-	const upd = () => { o.textContent = r.value; };
-	r.addEventListener('input', upd); upd();
+	const n = document.createElement('input');
+	n.type = 'number'; n.className = 'num';
+	n.min = r.min; n.max = r.max; n.step = r.step;
+	n.setAttribute('aria-label', r.parentElement.firstChild.textContent.trim());
+	n.value = fmtNum(r);
+	r.parentElement.querySelector('output').replaceWith(n);
+	r.num = n;
+	let typing = false;
+	// スライダーの値を変えて、スライダーを動かしたときと同じ処理（再変換など）を走らせる
+	const push = v => {
+		const before = r.value;
+		r.value = v;
+		if (r.value !== before) { typing = true; r.dispatchEvent(new Event('input')); typing = false; }
+	};
+	r.addEventListener('input', () => { if (!typing) n.value = fmtNum(r); });
+	n.addEventListener('input', () => {
+		// 入力の途中（"0." や "-"）は飛ばす。範囲内の数になったら、すぐ反映する
+		const v = parseFloat(n.value);
+		if (n.value === '' || !isFinite(v) || v < +r.min || v > +r.max) return;
+		push(v);
+	});
+	n.addEventListener('change', () => {
+		const v = parseFloat(n.value);
+		if (isFinite(v)) push(Math.min(+r.max, Math.max(+r.min, v)));
+		n.value = fmtNum(r); // 範囲と刻みに丸めた値を見せる
+	});
+	n.addEventListener('keydown', e => {
+		if (e.key === 'Enter') { n.blur(); return; }
+		if (!e.shiftKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+		e.preventDefault();
+		push(+r.value + (e.key === 'ArrowUp' ? 10 : -10) * +r.step);
+		n.value = fmtNum(r);
+	});
 });
+// スライダーの値をプログラムから変えたあとに、数値欄と「使えない」状態を揃える
+function syncNums() {
+	document.querySelectorAll('label.row input[type=range]').forEach(r => {
+		if (!r.num) return;
+		r.num.disabled = r.disabled;
+		if (document.activeElement !== r.num) r.num.value = fmtNum(r);
+	});
+}
 
 function refreshColors() {
 	const pal = LP3.PALETTES[$('pal').value].colors;
@@ -348,6 +399,7 @@ function updateVisibility() {
 	$('eps').disabled = !sketch && $('goalIdeal').checked;
 	$('budget').disabled = !$('budgetOn').checked;
 	$('coarse').disabled = $('budgetOn').checked;
+	syncNums();
 }
 
 let timer = 0, showFinal = false;
@@ -387,11 +439,12 @@ function adjustChanged() {
 let drafting = false;
 document.querySelectorAll('aside input.adj').forEach(e => e.addEventListener('input', adjustChanged));
 $('bAdjReset').onclick = () => {
-	document.querySelectorAll('aside input.adj').forEach(e => { e.value = 0; e.parentElement.querySelector('output').textContent = '0'; });
+	document.querySelectorAll('aside input.adj').forEach(e => { e.value = 0; });
+	syncNums();
 	adjustChanged();
 };
 document.querySelectorAll('aside select, aside input').forEach(e => {
-	if (e.id === 'file' || e.classList.contains('adj')) return;
+	if (e.id === 'file' || e.classList.contains('adj') || e.classList.contains('num')) return;
 	e.addEventListener(e.type === 'range' ? 'input' : 'change', () => { if (e.id === 'pal') refreshColors(); schedule(); });
 });
 updateVisibility();
@@ -402,7 +455,8 @@ function convert() {
 	catch (err) { console.error(err); $('status').textContent = 'エラー: ' + err.message; return; }
 	const s = result.stats, pal = result.picture.palette;
 	$('status').textContent = `変換 ${s.ms} ms`;
-	if (s.budgetKB) { $('coarse').value = s.coarse.toFixed(2); $('coarse').parentElement.querySelector('output').textContent = s.coarse.toFixed(2); }
+	if (s.budgetKB) $('coarse').value = s.coarse.toFixed(2);
+	syncNums();
 	const sw = c => `<i class="sw" style="background:${pal[c]}"></i> ${c}`;
 	const mis = s.mismatch === 0 ? '<span class="ok">0（描画は完成の絵と完全一致）</span>' : `<span class="warn">${s.mismatch} ドット（不具合の可能性）</span>`;
 	const bud = !s.budgetKB ? '' : s.budgetOk ? `　<span class="ok">上限 ${s.budgetKB} KB 以内</span>` : `　<span class="warn">上限 ${s.budgetKB} KB に届きません（いちばん粗くしてこの大きさ）</span>`;
